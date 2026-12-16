@@ -6,9 +6,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from rag_eval_ops.config import Settings
 from rag_eval_ops.container import Container, build_container
+from rag_eval_ops.observability.tracing import setup_tracing
 from rag_eval_ops.schemas import InlineDocument
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -83,3 +85,12 @@ def corpus_container(tmp_path_factory: pytest.TempPathFactory) -> Container:
     c.ingest_corpus()
     yield c
     c.close()
+
+
+@pytest.fixture(scope="session")
+def span_exporter(tmp_path_factory: pytest.TempPathFactory) -> InMemorySpanExporter:
+    """Installs the (process-global, set-once) tracer provider with an in-memory exporter."""
+    exporter = InMemorySpanExporter()
+    provider = setup_tracing(make_settings(tmp_path_factory.mktemp("otel")), exporter=exporter)
+    assert provider is not None
+    return exporter

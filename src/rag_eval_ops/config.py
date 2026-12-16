@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     otel_service_name: str = "rag-eval-ops"
     # Phoenix accepts OTLP/HTTP on its UI port at /v1/traces.
     otel_exporter_otlp_endpoint: str = "http://localhost:6006/v1/traces"
+    # For auth-enabled Phoenix (self-hosted with PHOENIX_ENABLE_AUTH or Phoenix Cloud).
+    phoenix_api_key: SecretStr | None = None
     telemetry_window: int = 1000
     model_pricing: dict[str, dict[str, float]] = Field(
         default_factory=lambda: dict(DEFAULT_MODEL_PRICING)

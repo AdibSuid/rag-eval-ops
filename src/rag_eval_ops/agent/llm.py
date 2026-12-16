@@ -29,6 +29,7 @@ from rag_eval_ops.text import (
     content_terms,
     linearize_markdown_tables,
     split_sentences,
+    text_units,
     tokenize,
 )
 
@@ -432,8 +433,8 @@ class HeuristicLLM:
         scored: list[tuple[float, float, int, str, str]] = []
         for rank, r in enumerate(results[:3]):
             text = linearize_markdown_tables(r.get("text", ""))
-            for line in text.splitlines():
-                for sent in split_sentences(line):
+            for unit in text_units(text):
+                for sent in split_sentences(unit):
                     s_terms = set(tokenize(sent))
                     if not q_terms or not s_terms:
                         continue

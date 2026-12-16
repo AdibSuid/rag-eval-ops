@@ -4,7 +4,7 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.3
     ports:
-      - "6333:6333"
+      - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
@@ -14,16 +14,53 @@ services:
       timeout: 3s
       retries: 20
 
+  redis:
+    image: redis:8.6.10-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb",
+              "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  phoenix:
+    image: arizephoenix/phoenix:version-22.3.0
+    ports:
+      - "127.0.0.1:6006:6006"   # UI + OTLP/HTTP (/v1/traces)
+      - "127.0.0.1:4317:4317"   # OTLP/gRPC
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      # Phoenix >= 22 enables auth on non-loopback binds by default. Local dev disables it and
+      # publishes ports on 127.0.0.1 only. For shared deployments set PHOENIX_ENABLE_AUTH=true,
+      # PHOENIX_SECRET, and give the API a PHOENIX_API_KEY.
+      PHOENIX_ENABLE_AUTH: ${PHOENIX_ENABLE_AUTH:-false}
+    volumes:
+      - phoenix_data:/mnt/data
+    healthcheck:
+      # Distroless image: no shell, so use its Python in exec form.
+      test: ["CMD", "/usr/bin/python3.13", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6006/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
   api:
     build: .
     image: rag-eval-ops:local
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - path: .env
         required: false
     environment:
       QDRANT_URL: http://qdrant:6333
+      REDIS_URL: redis://redis:6379/0
+      CACHE_BACKEND: redis
+      TRACING_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006/v1/traces
       # Offline-safe defaults so `docker compose up` works without an API key.
       # Set LLM_PROVIDER=gemini / EMBEDDING_PROVIDER=gemini (+ GEMINI_API_KEY) in .env for live mode.
       LLM_PROVIDER: ${LLM_PROVIDER:-heuristic}
@@ -33,7 +70,12 @@ services:
     depends_on:
       qdrant:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      phoenix:
+        condition: service_healthy
 
 volumes:
   qdrant_data:
+  phoenix_data:
   api_data:

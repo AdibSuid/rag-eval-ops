@@ -97,3 +97,28 @@ def test_query_returns_503_when_llm_unavailable(tmp_path) -> None:
     with TestClient(create_app(settings, container=container)) as c:
         resp = c.post("/query", json={"question": "How are rollbacks done?"})
         assert resp.status_code == 503
+
+
+def test_metrics_endpoint_json_and_prometheus(client: TestClient) -> None:
+    client.post("/query", json={"question": "How often are database passwords rotated?"})
+    client.post("/query", json={"question": "How often are database passwords rotated?"})
+    body = client.get("/metrics").json()
+    assert body["window_size"] == 2
+    assert body["rates"]["cache_hit"] == 0.5
+    assert body["cache_backend"] == "sqlite"
+    assert {"p50", "p95", "p99"} <= body["latency_ms"].keys()
+    prom = client.get("/metrics", params={"format": "prometheus"})
+    assert prom.headers["content-type"].startswith("text/plain")
+    assert "rag_requests_window 2" in prom.text
+    assert client.get("/metrics", params={"format": "xml"}).status_code == 422
+
+
+def test_api_trace_root_is_copilot_chain(client: TestClient, span_exporter) -> None:
+    span_exporter.clear()
+    client.get("/health")
+    assert span_exporter.get_finished_spans() == ()  # no healthcheck noise
+    resp = client.post("/query", json={"question": "What CPU utilization does autoscaling target?"})
+    spans = span_exporter.get_finished_spans()
+    roots = [s for s in spans if s.parent is None]
+    assert [r.name for r in roots] == ["copilot.query"]
+    assert format(roots[0].context.trace_id, "032x") == resp.json()["trace_id"]

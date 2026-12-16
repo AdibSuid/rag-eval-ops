@@ -87,6 +87,34 @@ def linearize_markdown_tables(text: str) -> str:
     return "\n".join(out)
 
 
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+
+
+def text_units(text: str) -> list[str]:
+    """Group lines into logical units: hard-wrapped prose lines are joined, while blank lines,
+    list items, table rows and headings each start a new unit."""
+    units: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            units.append(" ".join(buf))
+            buf.clear()
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            flush()
+            continue
+        if _LIST_ITEM.match(stripped) or stripped.startswith(("|", "#")):
+            flush()
+            units.append(_LIST_ITEM.sub("", stripped).lstrip("# "))
+            continue
+        buf.append(stripped)
+    flush()
+    return [u for u in units if u]
+
+
 def split_sentences(text: str) -> list[str]:
     text = re.sub(r"\s+", " ", text).strip()
     if not text:

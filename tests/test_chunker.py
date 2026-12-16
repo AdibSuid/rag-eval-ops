@@ -14,6 +14,7 @@ from rag_eval_ops.ingestion.chunker import (
     parse_front_matter,
     split_text,
 )
+from rag_eval_ops.text import linearize_markdown_tables, text_units, tokenize
 from tests.conftest import CORPUS_DIR
 
 DOC = """---
@@ -181,3 +182,25 @@ def test_whole_corpus_chunks_have_required_metadata() -> None:
     assert len({c.doc_id for c in chunks}) >= 5
     assert len({c.chunk_id for c in chunks}) == len(chunks)
     assert all(c.text.strip() and c.section and c.source for c in chunks)
+
+
+# ----------------------------------------------------------------------------- text utilities
+
+
+def test_text_units_join_wrapped_prose_and_split_lists_and_tables() -> None:
+    text = (
+        "Manual failover requires approval from\nthe Incident Commander.\n\n"
+        "- First item.\n- Second item.\n\n"
+        "| Severity | Ack |\n|---|---|\n| SEV1 | 5 minutes |\n| SEV2 | 15 minutes |"
+    )
+    units = text_units(linearize_markdown_tables(text))
+    assert units[0] == "Manual failover requires approval from the Incident Commander."
+    assert units[1:3] == ["First item.", "Second item."]
+    assert "Severity: SEV1; Ack: 5 minutes." in units[3]
+    assert "Severity: SEV2; Ack: 15 minutes." in units[3]
+
+
+def test_tokenize_stems_and_keeps_identifiers() -> None:
+    assert tokenize("Acknowledged SEV1 pages") == ["acknowledg", "sev1", "page"]
+    assert tokenize("checkout-api p95") == ["checkout-api", "checkout", "api", "p95"]
+    assert tokenize("Email [REDACTED_EMAIL] the team") == ["email", "team"]

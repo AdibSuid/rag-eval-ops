@@ -10,12 +10,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
+from opentelemetry import trace
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rag_eval_ops.ingestion.indexer import DualIndexer
 from rag_eval_ops.schemas import Chunk, RetrievedChunk
 
 log = logging.getLogger(__name__)
+tracer = trace.get_tracer("rag_eval_ops.retrieval")
 
 
 def reciprocal_rank_fusion(
@@ -82,6 +84,21 @@ class HybridRetriever:
         return bm25.search(query, self.sparse_top_k) if bm25 else []
 
     def retrieve(self, query: str, top_n: int | None = None) -> list[RetrievedChunk]:
+        with tracer.start_as_current_span("retrieval.hybrid") as span:
+            span.set_attribute("openinference.span.kind", "RETRIEVER")
+            span.set_attribute("input.value", query)
+            results = self._retrieve(query, top_n)
+            span.set_attribute("retrieval.candidates", len(results))
+            for i, h in enumerate(results[:10]):
+                prefix = f"retrieval.documents.{i}.document"
+                span.set_attribute(f"{prefix}.id", h.chunk_id)
+                span.set_attribute(f"{prefix}.score", h.rrf_score)
+                span.set_attribute(
+                    f"{prefix}.metadata", f"dense_rank={h.dense_rank} sparse_rank={h.sparse_rank}"
+                )
+            return results
+
+    def _retrieve(self, query: str, top_n: int | None) -> list[RetrievedChunk]:
         dense = self.dense_search(query)
         sparse = self.sparse_search(query)
 
