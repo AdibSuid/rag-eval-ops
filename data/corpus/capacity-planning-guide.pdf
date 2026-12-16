@@ -1,0 +1,106 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 2201 >>
+stream
+BT
+14 TL
+72 740 Td
+T*
+/F2 12 Tf (CAPACITY PLANNING GUIDE) Tj
+T*
+/F1 11 Tf (Kestrel Platform Engineering. Owner: platform-team. Last reviewed: 2026-06-30.) Tj
+T*
+T*
+/F2 12 Tf (1. Purpose) Tj
+T*
+/F1 11 Tf (This guide describes how Kestrel teams forecast demand, size infrastructure, and keep) Tj
+T*
+/F1 11 Tf (enough headroom to absorb traffic spikes without violating their SLOs.) Tj
+T*
+T*
+/F2 12 Tf (2. Headroom Targets) Tj
+T*
+T*
+/F2 12 Tf (2.1 Compute Headroom) Tj
+T*
+/F1 11 Tf (Tier-1 services must maintain at least 30% compute headroom at the forecast peak.) Tj
+T*
+/F1 11 Tf (Tier-2 services must maintain at least 20% compute headroom at the forecast peak.) Tj
+T*
+T*
+/F2 12 Tf (2.2 Storage Headroom) Tj
+T*
+/F1 11 Tf (Database volumes are provisioned so that projected disk usage stays below 70% for the) Tj
+T*
+/F1 11 Tf (next 6 months of forecast growth.) Tj
+T*
+T*
+/F2 12 Tf (3. Autoscaling Policy) Tj
+T*
+/F1 11 Tf (Horizontal autoscaling targets 65% average CPU utilization. Tier-1 services run a) Tj
+T*
+/F1 11 Tf (minimum of 3 replicas spread across at least 3 availability zones. Scale-down is) Tj
+T*
+/F1 11 Tf (delayed by a 10 minute stabilization window to avoid flapping.) Tj
+T*
+T*
+/F2 12 Tf (4. Forecasting and Reviews) Tj
+T*
+/F1 11 Tf (Each team updates its demand forecast quarterly using the previous 13 months of) Tj
+T*
+/F1 11 Tf (metrics. The capacity review board meets in the first week of every quarter to) Tj
+T*
+/F1 11 Tf (approve forecasts and infrastructure budget.) Tj
+T*
+T*
+/F2 12 Tf (5. Peak Season Readiness) Tj
+T*
+/F1 11 Tf (Peak season runs from November 20 through January 5. Before peak season, every tier-1) Tj
+T*
+/F1 11 Tf (service completes a load test at 2x the projected peak traffic, no later than October) Tj
+T*
+/F1 11 Tf (15. Results are reviewed by the capacity review board. Services that fail the load) Tj
+T*
+/F1 11 Tf (test cannot ship new features until they pass a retest.) Tj
+T*
+T*
+/F2 12 Tf (6. Cost Guardrails) Tj
+T*
+/F1 11 Tf (Reserved capacity covers 60% of baseline compute. Any change expected to increase) Tj
+T*
+/F1 11 Tf (monthly infrastructure cost by more than 10% requires approval from the platform) Tj
+T*
+/F1 11 Tf (finance partner.) Tj
+T*
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000212 00000 n 
+0000000314 00000 n 
+0000002567 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+2703
+%%EOF

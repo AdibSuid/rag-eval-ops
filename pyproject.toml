@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rag-eval-ops"
+version = "0.1.0"
+description = "Hybrid RAG + agentic copilot with automated evals, guardrails, and OpenTelemetry observability."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "rag-eval-ops contributors" }]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "google-genai>=1.20",
+    "qdrant-client>=1.12",
+    "rank-bm25>=0.2.2",
+    "numpy>=1.26",
+    "pypdf>=4.3",
+    "opentelemetry-api>=1.27",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+    "redis>=5.0",
+    "httpx>=0.27",
+    "snowballstemmer>=2.2",
+]
+
+[project.optional-dependencies]
+# ONNX cross-encoder reranker (downloads a ~80MB model on first use).
+rerank = ["fastembed>=0.4"]
+
+[project.scripts]
+rag-eval = "rag_eval_ops.evals.runner:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "fakeredis>=2.23",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rag_eval_ops"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
+markers = ["live: requires real external services (Gemini API key); skipped in CI"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
+ignore = ["RUF012", "SIM905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011"]
