@@ -40,6 +40,8 @@ def tokenize(text: str, *, remove_stopwords: bool = True) -> list[str]:
     """Lowercase, split into alphanumeric tokens (keeping `p95`, `checkout-api`, `v1.2`)."""
     tokens: list[str] = []
     for raw in _TOKEN_RE.findall(text.lower()):
+        if raw.startswith("redacted_"):  # PII placeholders carry no retrieval signal
+            continue
         # Index compound tokens both whole and by parts so "checkout-api" matches "checkout".
         parts = [raw]
         if any(sep in raw for sep in "._-"):
@@ -62,6 +64,27 @@ def term_coverage(query: str, text: str) -> float:
         return 0.0
     t = content_terms(text)
     return len(q & t) / len(q)
+
+
+def linearize_markdown_tables(text: str) -> str:
+    """Rewrite Markdown table rows as 'Header: value; ...' sentences (one per line)."""
+    out: list[str] = []
+    header: list[str] | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if all(set(c) <= set("-: ") for c in cells):
+                continue  # separator row
+            if header is None:
+                header = cells
+                continue
+            pairs = [f"{h}: {v}" for h, v in zip(header, cells, strict=False) if v]
+            out.append("; ".join(pairs) + ".")
+        else:
+            header = None
+            out.append(line)
+    return "\n".join(out)
 
 
 def split_sentences(text: str) -> list[str]:

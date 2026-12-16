@@ -1,4 +1,4 @@
-"""FastAPI application: /health, /ingest."""
+"""FastAPI application: /health, /ingest, /query."""
 
 from __future__ import annotations
 
@@ -11,9 +11,16 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from rag_eval_ops import __version__
+from rag_eval_ops.agent.llm import LLMError
 from rag_eval_ops.config import Settings, get_settings
 from rag_eval_ops.container import Container, build_container
-from rag_eval_ops.schemas import HealthResponse, IngestRequest, IngestResponse
+from rag_eval_ops.schemas import (
+    HealthResponse,
+    IngestRequest,
+    IngestResponse,
+    QueryRequest,
+    QueryResponse,
+)
 
 log = logging.getLogger("rag_eval_ops")
 
@@ -106,6 +113,15 @@ def create_app(settings: Settings | None = None, container: Container | None = N
                     c.indexer.ingest_paths, paths, corpus_root, req.recreate
                 )
         return IngestResponse(**stats.__dict__)
+
+    @app.post("/query", response_model=QueryResponse)
+    async def query(req: QueryRequest, request: Request) -> QueryResponse:
+        c: Container = request.app.state.container
+        try:
+            return await c.service.query(req)
+        except LLMError as exc:
+            log.error("LLM unavailable: %s", exc)
+            raise HTTPException(status_code=503, detail="LLM provider unavailable") from exc
 
     return app
 

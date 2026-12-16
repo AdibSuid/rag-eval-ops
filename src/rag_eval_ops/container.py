@@ -7,11 +7,15 @@ same wiring, with dependencies (LLM, embedder, Qdrant location) swapped purely t
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from qdrant_client import QdrantClient
 
+from rag_eval_ops.agent.guardrails import Guardrails
+from rag_eval_ops.agent.llm import LLMProvider, build_llm
+from rag_eval_ops.agent.router import AgentRouter
+from rag_eval_ops.agent.tools import CalculatorTool, DocLookupTool, MetricsSQLTool, ToolRegistry
 from rag_eval_ops.config import Settings
 from rag_eval_ops.embeddings import Embedder, build_embedder
 from rag_eval_ops.ingestion.chunker import ChunkerConfig
@@ -19,6 +23,7 @@ from rag_eval_ops.ingestion.indexer import DualIndexer, IndexStats, build_qdrant
 from rag_eval_ops.retrieval.hybrid import HybridRetriever
 from rag_eval_ops.retrieval.reranker import Reranker, build_reranker
 from rag_eval_ops.schemas import RetrievedChunk
+from rag_eval_ops.service import CopilotService
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +36,11 @@ class Container:
     indexer: DualIndexer
     retriever: HybridRetriever
     reranker: Reranker
-    extras: dict[str, object] = field(default_factory=dict)
+    llm: LLMProvider
+    tools: ToolRegistry
+    guardrails: Guardrails
+    router: AgentRouter
+    service: CopilotService
 
     def search(self, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
         """Hybrid retrieve (dense + BM25 -> RRF) then rerank."""
@@ -54,6 +63,7 @@ def build_container(
     *,
     embedder: Embedder | None = None,
     qdrant: QdrantClient | None = None,
+    llm: LLMProvider | None = None,
 ) -> Container:
     Path(settings.data_dir).mkdir(parents=True, exist_ok=True)
     embedder = embedder or build_embedder(settings)
@@ -82,6 +92,27 @@ def build_container(
         return indexer.bm25.idf(term) if indexer.bm25 else 1.0
 
     reranker = build_reranker(settings, idf, embedder.similarity_floor, embedder.similarity_ceiling)
+
+    def search(query: str) -> list[RetrievedChunk]:
+        return reranker.rerank(query, retriever.retrieve(query), settings.rerank_top_k)
+
+    tools = ToolRegistry(
+        [DocLookupTool(search), MetricsSQLTool(settings.metrics_db_path), CalculatorTool()]
+    )
+    guardrails = Guardrails(
+        injection_threshold=settings.injection_threshold,
+        abstain_threshold=settings.abstain_threshold,
+        max_question_chars=settings.max_question_chars,
+    )
+    llm = llm or build_llm(settings)
+    router = AgentRouter(
+        llm,
+        tools,
+        guardrails,
+        max_steps=settings.agent_max_steps,
+        temperature=settings.llm_temperature,
+        max_output_tokens=settings.llm_max_output_tokens,
+    )
     return Container(
         settings=settings,
         embedder=embedder,
@@ -89,4 +120,9 @@ def build_container(
         indexer=indexer,
         retriever=retriever,
         reranker=reranker,
+        llm=llm,
+        tools=tools,
+        guardrails=guardrails,
+        router=router,
+        service=CopilotService(router, settings),
     )

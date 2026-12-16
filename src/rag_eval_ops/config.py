@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 30.0
     llm_max_retries: int = 2
     llm_retry_base_delay_s: float = 0.5
+    # None = model default. 0 disables thinking on Flash models (cheaper/faster routing).
+    gemini_thinking_budget: int | None = None
 
     # --- Embeddings ------------------------------------------------------------
     embedding_provider: Literal["gemini", "hashing"] = "gemini"
