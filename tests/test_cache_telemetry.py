@@ -274,6 +274,34 @@ async def test_blocked_and_pii_requests_and_cache_contents(
     assert "jane@corp.io" not in rows[0][0] and "jane@corp.io" not in rows[0][1]
 
 
+class ExplodingCache:
+    backend = "redis"
+
+    def get(self, *args: Any) -> None:
+        raise ConnectionError("redis went away")
+
+    def set(self, *args: Any) -> None:
+        raise ConnectionError("redis went away")
+
+    def clear(self) -> None:
+        return None
+
+
+async def test_cache_outage_never_fails_a_request(counted: tuple[Container, CountingLLM]) -> None:
+    c, _ = counted
+    c.service.cache = ExplodingCache()
+
+    def broken_embed(_: str) -> list[float]:
+        raise TimeoutError("embedding API down")
+
+    resp = await c.service.query(QueryRequest(question="When are refunds processed?"))
+    assert not resp.cached and "5 business days" in resp.answer
+    c.service.embed = broken_embed
+    resp = await c.service.query(QueryRequest(question="When do sessions expire?"))
+    assert "12 hours" in resp.answer
+    assert c.telemetry.summary()["rates"]["error"] == 0.0
+
+
 async def test_llm_errors_are_recorded_not_cached(tmp_path: Path) -> None:
     c = build_container(make_settings(tmp_path), llm=CountingLLM(fail=True))
     c.indexer.ingest_inline(MINI_DOCS)

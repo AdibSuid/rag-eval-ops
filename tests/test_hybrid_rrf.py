@@ -113,6 +113,18 @@ def test_dense_only_candidates_still_fused(mini_container: Container) -> None:
     assert hits and all(h.sparse_rank is None for h in hits)
 
 
+def test_dense_outage_degrades_to_bm25(mini_container: Container, monkeypatch) -> None:
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    def down(*args, **kwargs):
+        raise ResponseHandlingException(ConnectionError("qdrant unreachable"))
+
+    monkeypatch.setattr(mini_container.qdrant, "query_points", down)
+    hits = mini_container.retriever.retrieve("zebra-7 reconciliation job")
+    assert hits and hits[0].chunk.doc_id == "payments"
+    assert all(h.dense_rank is None and h.sparse_rank is not None for h in hits)
+
+
 def test_incremental_ingest_replaces_document_chunks(mini_container: Container) -> None:
     indexer = mini_container.indexer
     before = len(indexer.bm25)

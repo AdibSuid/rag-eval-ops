@@ -204,3 +204,12 @@ def test_tokenize_stems_and_keeps_identifiers() -> None:
     assert tokenize("Acknowledged SEV1 pages") == ["acknowledg", "sev1", "page"]
     assert tokenize("checkout-api p95") == ["checkout-api", "checkout", "api", "p95"]
     assert tokenize("Email [REDACTED_EMAIL] the team") == ["email", "team"]
+
+
+def test_text_units_treat_wrapped_numbers_as_continuations() -> None:
+    text = "Complete load tests no later than\n15. Results are reviewed.\n1. Real item.\n2. Next."
+    assert text_units(text) == [
+        "Complete load tests no later than 15. Results are reviewed.",
+        "Real item.",
+        "Next.",
+    ]

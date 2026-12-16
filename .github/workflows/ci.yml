@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      live_eval:
+        description: "Also run the live Gemini eval (needs the GEMINI_API_KEY repo secret)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.30"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format
+        run: uv run ruff format --check .
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      - name: Offline unit + integration tests (no network, no API keys)
+        run: uv run pytest -q
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      - name: Deterministic offline eval harness + gate
+        run: |
+          set -o pipefail
+          uv run rag-eval --mode offline | tee eval_report.md
+      - name: Publish report to job summary
+        if: always()
+        run: cat reports/latest_offline.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report-offline
+          path: reports/
+          if-no-files-found: warn
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the stack (waits for healthchecks)
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Smoke test API
+        run: |
+          set -euo pipefail
+          curl -fsS localhost:8000/health
+          curl -fsS localhost:8000/query -H 'content-type: application/json' \
+            -d '{"question": "How quickly must a SEV1 be acknowledged?"}' | tee answer.json
+          grep -q '5 minutes' answer.json
+          curl -fsS localhost:8000/metrics
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Eval over HTTP against the running container
+        run: |
+          uv sync --frozen
+          uv run rag-eval --mode http --api-url http://localhost:8000 --no-gate --quiet
+          grep -E '"error_rate": 0\.0' reports/latest_http.json
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down -v
+
+  live-eval:
+    # Manual only: real Gemini calls cost money and need the repository secret.
+    if: github.event_name == 'workflow_dispatch' && inputs.live_eval
+    runs-on: ubuntu-latest
+    needs: [eval-gate]
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      LLM_PROVIDER: gemini
+      EMBEDDING_PROVIDER: gemini
+      TRACING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      - name: Live eval against Gemini
+        run: uv run rag-eval --mode live --concurrency 2
+      - name: Publish report to job summary
+        if: always()
+        run: cat reports/latest_live.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report-live
+          path: reports/

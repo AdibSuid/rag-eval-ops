@@ -101,16 +101,22 @@ def text_units(text: str) -> list[str]:
             units.append(" ".join(buf))
             buf.clear()
 
+    prev = ""
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             flush()
+            prev = ""
             continue
-        if _LIST_ITEM.match(stripped) or stripped.startswith(("|", "#")):
+        # A marker only starts a list item at a unit boundary; "15. Results ..." right after a
+        # line ending mid-sentence ("... no later than October") is a hard-wrap continuation.
+        at_boundary = not buf or prev.endswith((".", ":", "!", "?", ";"))
+        if (at_boundary and _LIST_ITEM.match(stripped)) or stripped.startswith(("|", "#")):
             flush()
-            units.append(_LIST_ITEM.sub("", stripped).lstrip("# "))
-            continue
-        buf.append(stripped)
+            units.append(_LIST_ITEM.sub("", stripped, count=1).lstrip("# "))
+        else:
+            buf.append(stripped)
+        prev = stripped
     flush()
     return [u for u in units if u]
 

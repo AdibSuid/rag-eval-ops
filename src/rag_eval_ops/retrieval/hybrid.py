@@ -11,7 +11,7 @@ import logging
 from collections.abc import Sequence
 
 from opentelemetry import trace
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.exceptions import ApiException, ResponseHandlingException
 
 from rag_eval_ops.ingestion.indexer import DualIndexer
 from rag_eval_ops.schemas import Chunk, RetrievedChunk
@@ -74,8 +74,10 @@ class HybridRetriever:
             points = client.query_points(
                 collection, query=vector, limit=self.dense_top_k, with_payload=True
             ).points
-        except UnexpectedResponse as exc:  # pragma: no cover - network edge
-            log.error("Qdrant dense search failed: %s", exc)
+        except (ApiException, ResponseHandlingException, OSError, TimeoutError) as exc:
+            # Degrade to BM25-only rather than failing the whole lookup; /health reports 503.
+            log.error("Qdrant dense search failed, serving sparse results only: %s", exc)
+            trace.get_current_span().set_attribute("retrieval.dense_error", type(exc).__name__)
             return []
         return [(Chunk.model_validate(p.payload), float(p.score)) for p in points]
 

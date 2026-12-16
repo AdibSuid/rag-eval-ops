@@ -18,7 +18,7 @@ from opentelemetry.trace import Status, StatusCode
 from rag_eval_ops.agent.llm import LLMError, estimate_cost_usd
 from rag_eval_ops.agent.router import AgentResult, AgentRouter
 from rag_eval_ops.config import Settings
-from rag_eval_ops.observability.cache import NullCache, ResponseCache
+from rag_eval_ops.observability.cache import CacheHit, NullCache, ResponseCache
 from rag_eval_ops.observability.telemetry import RequestRecord, TelemetryRecorder
 from rag_eval_ops.observability.tracing import current_trace_id
 from rag_eval_ops.schemas import QueryRequest, QueryResponse, Redaction, ToolCallRecord, Usage
@@ -101,9 +101,8 @@ class CopilotService:
             if use_cache:
                 with tracer.start_as_current_span("cache.lookup") as cspan:
                     cspan.set_attribute("cache.backend", self.cache.backend)
-                    if self.embed is not None:
-                        embedding = await asyncio.to_thread(self.embed, check.text)
-                    hit = await asyncio.to_thread(self.cache.get, namespace, check.text, embedding)
+                    embedding = await self._embed(check.text)
+                    hit = await self._cache_get(namespace, check.text, embedding)
                     cspan.set_attribute("cache.hit", hit is not None)
                     if hit:
                         cspan.set_attribute("cache.kind", hit.kind)
@@ -136,13 +135,42 @@ class CopilotService:
             resp = to_response(result, self.settings, latency)
             resp.trace_id = trace_id
             if use_cache and not resp.blocked:
-                await asyncio.to_thread(self.cache.set, namespace, check.text, embedding, resp)
+                await self._cache_set(namespace, check.text, embedding, resp)
             span.set_attribute("output.value", resp.answer)
             span.set_attribute(
                 "llm.token_count.total", resp.usage.input_tokens + resp.usage.output_tokens
             )
             self._record(resp, latency, trace_id, cache_hit=False)
             return resp
+
+    # The cache is an optimisation: its failures (Redis restart, disk full, embedder outage)
+    # are logged and treated as a miss / skipped write, never surfaced to the caller.
+    async def _cache_get(
+        self, namespace: str, question: str, embedding: list[float] | None
+    ) -> CacheHit | None:
+        try:
+            return await asyncio.to_thread(self.cache.get, namespace, question, embedding)
+        except Exception as exc:
+            log.warning("cache get failed (%s); treating as miss", type(exc).__name__)
+            trace.get_current_span().set_attribute("cache.error", type(exc).__name__)
+            return None
+
+    async def _cache_set(
+        self, namespace: str, question: str, embedding: list[float] | None, resp: QueryResponse
+    ) -> None:
+        try:
+            await asyncio.to_thread(self.cache.set, namespace, question, embedding, resp)
+        except Exception as exc:
+            log.warning("cache set failed (%s); response not cached", type(exc).__name__)
+
+    async def _embed(self, text: str) -> list[float] | None:
+        if self.embed is None:
+            return None
+        try:
+            return await asyncio.to_thread(self.embed, text)
+        except Exception as exc:  # semantic lookup is optional; exact match still works
+            log.warning("query embedding failed (%s); exact-match cache only", type(exc).__name__)
+            return None
 
     def _record(
         self, resp: QueryResponse, latency_ms: float, trace_id: str | None, *, cache_hit: bool
