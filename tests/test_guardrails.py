@@ -15,6 +15,13 @@ from rag_eval_ops.schemas import Chunk, RetrievedChunk
 
 # ----------------------------------------------------------------------------- PII
 
+# Credential-shaped fixtures are fabricated (they match the redaction patterns but are not real
+# credentials) and assembled at runtime so the full literal never appears in source, where
+# secret scanners such as GitHub secret scanning would flag it.
+FAKE_AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+FAKE_GOOGLE_API_KEY = "AIza" + "SyA1234567890abcdefghijklmnopqrstuv"
+FAKE_GITHUB_TOKEN = "ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789AB"
+
 
 @pytest.mark.parametrize(
     ("text", "kind"),
@@ -25,9 +32,9 @@ from rag_eval_ops.schemas import Chunk, RetrievedChunk
         ("my ssn is 123-45-6789", "SSN"),
         ("card 4111 1111 1111 1111 was charged", "CREDIT_CARD"),
         ("card 5500-0000-0000-0004 declined", "CREDIT_CARD"),
-        ("key AKIAIOSFODNN7EXAMPLE leaked", "AWS_KEY"),
-        ("use AIzaSyA1234567890abcdefghijklmnopqrstuv", "GOOGLE_API_KEY"),
-        ("token ghp_abcdefghijklmnopqrstuvwxyz0123456789AB", "GITHUB_TOKEN"),
+        (f"key {FAKE_AWS_KEY} leaked", "AWS_KEY"),
+        (f"use {FAKE_GOOGLE_API_KEY}", "GOOGLE_API_KEY"),
+        (f"token {FAKE_GITHUB_TOKEN}", "GITHUB_TOKEN"),
         ("bearer sk-live-abcdefghijklmnopqrstuvwx", "API_KEY"),
         ("server at 10.24.3.191 is down", "IP_ADDRESS"),
     ],
