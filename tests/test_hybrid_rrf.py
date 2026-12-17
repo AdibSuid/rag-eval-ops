@@ -263,6 +263,30 @@ def test_gemini_embedder_waits_as_long_as_the_quota_error_asks() -> None:
     assert models.calls == 4
 
 
+def test_gemini_embedder_does_not_retry_a_spent_daily_quota() -> None:
+    sleeps: list[float] = []
+    emb = GeminiEmbedder("test-key-not-real", "gemini-embedding-001", 3, sleep=sleeps.append)
+    body = {
+        "error": {
+            "code": 429,
+            "message": "Embed content requests per day limit exceeded on Free Tier.",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [
+                        {"quotaId": "EmbedContentRequestsPerDayPerUserPerProjectPerModel"}
+                    ],
+                },
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "64188s"},
+            ],
+        }
+    }
+    emb._client = SimpleNamespace(models=FakeEmbedModels([genai_errors.ClientError(429, body)]))
+    with pytest.raises(genai_errors.ClientError):
+        emb.embed_query("q")
+    assert sleeps == []  # fails fast: dense search degrades to BM25 instead of stalling
+
+
 def test_gemini_embedder_does_not_retry_client_errors() -> None:
     emb = GeminiEmbedder("test-key-not-real", "gemini-embedding-001", 3, sleep=lambda _: None)
     bad = genai_errors.ClientError(400, {"error": {"code": 400, "message": "bad"}})

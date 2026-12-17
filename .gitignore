@@ -27,3 +27,6 @@ reports/*
 .DS_Store
 .idea/
 .vscode/
+
+# Local browser-automation artifacts
+.playwright-mcp/

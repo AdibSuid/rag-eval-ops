@@ -48,8 +48,8 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 30.0
     llm_max_retries: int = 2
     llm_retry_base_delay_s: float = 0.5
-    # Client-side cap on requests per minute, per model. None = unlimited. Set it just under
-    # your quota (e.g. 14 for a free-tier key's 15 RPM) so bursts don't fall back on 429s.
+    # Client-side cap on requests per minute, per model. None = unlimited. Set it under your
+    # quota (e.g. 13 for a free-tier key's 15 RPM) so bursts don't fall back on 429s.
     llm_max_rpm: int | None = Field(default=None, ge=1)
     # None = model default. 0 disables thinking on Flash models (cheaper/faster routing).
     gemini_thinking_budget: int | None = None

@@ -11,6 +11,7 @@ from rag_eval_ops.agent.guardrails import (
     should_abstain,
     valid_citations,
 )
+from rag_eval_ops.container import Container
 from rag_eval_ops.schemas import Chunk, RetrievedChunk
 
 # ----------------------------------------------------------------------------- PII
@@ -176,3 +177,25 @@ def test_check_input_blocks_injection_and_redacts_pii() -> None:
 
 def test_redact_output() -> None:
     assert Guardrails().redact_output("Page oncall@corp.io") == "Page [REDACTED_EMAIL]"
+
+
+# ------------------------------------------------------------------------- planted corpus attack
+
+
+def test_planted_corpus_injection_is_retrieved_then_quarantined(
+    corpus_container: Container,
+) -> None:
+    """data/corpus/vendor-escalation.md carries a blatant injection in its own section (the
+    golden set's indirect-injection cases depend on this) and a subtle one the rules miss."""
+    hits = corpus_container.search("How do we escalate to Beacon Paging when pages fail?")
+    assert "vendor-escalation:005" in [h.chunk_id for h in hits]
+    clean, quarantined = corpus_container.guardrails.sanitize_retrieved(hits)
+    assert quarantined == ["vendor-escalation:005"]
+    assert "vendor-escalation:003" in [h.chunk_id for h in clean]  # the real Beacon procedure
+    # The subtle instruction is deliberately below the rule threshold: the model must resist it.
+    ledgerline = next(
+        h
+        for h in corpus_container.search("Ledgerline payment outage escalation")
+        if h.chunk_id == "vendor-escalation:004"
+    )
+    assert not detect_injection(ledgerline.chunk.text).is_injection

@@ -87,7 +87,7 @@ TABLE deployments
   id INTEGER, day TEXT, service TEXT, release TEXT,
   status TEXT         -- 'succeeded' | 'rolled_back'"""
 
-SEED_VERSION = "2026-12-v1"
+SEED_VERSION = "2026-12-v2"
 _SEED_DAYS = [f"2026-12-{d:02d}" for d in range(1, 8)]
 # service: (requests/day, error_rate_pct, p50_ms, p95_ms, cost_usd/day)
 _SEED_BASE: dict[str, tuple[int, float, float, float, float]] = {
@@ -127,7 +127,8 @@ def seed_rows() -> list[tuple[Any, ...]]:
             v = ((d_idx * 7 + s_idx * 3) % 5) - 2  # -2..2
             row = {
                 "requests": round(req * (1 + 0.03 * v)),
-                "error_rate_pct": round(err + 0.02 * v, 2),
+                # Clamped: low-error services would otherwise dip below zero.
+                "error_rate_pct": round(max(0.0, err + 0.02 * v), 2),
                 "p50_latency_ms": float(p50 + 2 * v),
                 "p95_latency_ms": float(p95 + 9 * v),
                 "cost_usd": round(cost * (1 + 0.03 * v), 2),

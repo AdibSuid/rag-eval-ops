@@ -27,6 +27,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict
 
 from rag_eval_ops.config import Settings
+from rag_eval_ops.gemini_errors import is_daily_quota_error
 from rag_eval_ops.text import (
     content_terms,
     linearize_markdown_tables,
@@ -206,9 +207,11 @@ class GeminiProvider:
                 config=types.GenerateContentConfig(**config_kwargs),
             )
         except errors.APIError as exc:
+            # A spent daily quota is not transient: fail over to the next model immediately.
+            daily_quota = exc.code == 429 and is_daily_quota_error(exc)
             raise LLMError(
                 f"Gemini API error {exc.code}: {exc.message}",
-                retryable=exc.code in RETRYABLE_HTTP_CODES,
+                retryable=exc.code in RETRYABLE_HTTP_CODES and not daily_quota,
                 status=exc.code,
             ) from exc
         except (TimeoutError, ConnectionError, OSError) as exc:

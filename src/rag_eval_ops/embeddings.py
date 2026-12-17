@@ -12,15 +12,15 @@ import hashlib
 import itertools
 import logging
 import math
-import re
 import time
 from collections import Counter
 from collections.abc import Callable
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
 from rag_eval_ops.config import Settings
+from rag_eval_ops.gemini_errors import is_daily_quota_error, retry_after_s
 from rag_eval_ops.text import tokenize
 
 log = logging.getLogger(__name__)
@@ -91,27 +91,6 @@ class HashingEmbedder:
         return self._embed(text)
 
 
-_RETRY_DELAY = re.compile(r"^(\d+(?:\.\d+)?)s$")
-
-
-def retry_after_s(exc: Any) -> float | None:
-    """Server-suggested wait from a google.rpc.RetryInfo error detail (e.g. "17s"), if any.
-
-    Quota 429s carry one; honouring it beats blind exponential backoff, which gives up long
-    before a per-minute quota window resets.
-    """
-    details = getattr(exc, "details", None)
-    if not isinstance(details, dict):
-        return None
-    error = details.get("error")
-    for item in (error.get("details") if isinstance(error, dict) else None) or []:
-        if isinstance(item, dict) and str(item.get("@type", "")).endswith("RetryInfo"):
-            match = _RETRY_DELAY.match(str(item.get("retryDelay", "")))
-            if match:
-                return float(match.group(1))
-    return None
-
-
 class GeminiEmbedder:
     # Measured for gemini-embedding-001 @ 768 dims on data/corpus (2026-12-17) with
     # scripts/calibrate_embeddings.py: a typical unrelated chunk scores ~0.58 (p90 0.62), the
@@ -156,7 +135,8 @@ class GeminiEmbedder:
                     for e in resp.embeddings or []
                 ]
             except errors.APIError as exc:
-                if exc.code not in self._RETRYABLE or attempt == self.max_retries:
+                daily_quota = exc.code == 429 and is_daily_quota_error(exc)
+                if exc.code not in self._RETRYABLE or daily_quota or attempt == self.max_retries:
                     raise
                 # Free-tier quotas count each text as a request (100/min), so a corpus-sized
                 # batch can exhaust the window: wait as long as the server asks.

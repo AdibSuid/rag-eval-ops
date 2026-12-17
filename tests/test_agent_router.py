@@ -327,6 +327,15 @@ def test_metrics_db_seed_is_deterministic(tmp_path: Path) -> None:
     assert a == b
 
 
+def test_metrics_db_seed_has_no_negative_values(tmp_path: Path) -> None:
+    tool = MetricsSQLTool(tmp_path / "m.db")
+    out, _ = tool.run(
+        "SELECT COUNT(*) AS n FROM service_metrics WHERE error_rate_pct < 0 OR requests < 0 "
+        "OR p50_latency_ms < 0 OR p95_latency_ms < 0 OR cost_usd < 0"
+    )
+    assert out["rows"] == [[0]]
+
+
 def test_registry_reports_tool_errors_without_raising(registry: ToolRegistry) -> None:
     result = registry.run("calculator", "1/0")
     assert not result.ok and "division by zero" in result.error
@@ -510,6 +519,42 @@ def test_build_llm_gives_each_model_its_own_limiter(tmp_path: Path) -> None:
     limiters = [p.rate_limiter for p in llm.providers]
     assert [lim.max_calls for lim in limiters] == [14, 14]
     assert limiters[0] is not limiters[1]
+
+
+def quota_429(quota_id: str, description: str) -> genai_errors.ClientError:
+    body = {
+        "error": {
+            "code": 429,
+            "message": f"Quota exceeded. description: {description}",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{"quotaId": quota_id}],
+                }
+            ],
+        }
+    }
+    return genai_errors.ClientError(429, body)
+
+
+async def test_daily_quota_exhaustion_fails_over_without_retrying() -> None:
+    daily = quota_429(
+        "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+        "Generate content requests per day limit exceeded on Free Tier",
+    )
+    client, _ = fake_client(daily)
+    with pytest.raises(LLMError) as info:
+        await GeminiProvider(client, "primary").generate(REQ)
+    assert info.value.status == 429 and info.value.retryable is False
+
+    per_minute = quota_429(
+        "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+        "Generate content requests per minute limit exceeded on Free Tier",
+    )
+    client, _ = fake_client(per_minute)
+    with pytest.raises(LLMError) as info:
+        await GeminiProvider(client, "primary").generate(REQ)
+    assert info.value.retryable is True  # a per-minute window does reset soon
 
 
 @pytest.mark.parametrize(

@@ -142,7 +142,7 @@ sequenceDiagram
 |---|---|---|
 | Direct injection | Before cache and LLM | A weighted rule ensemble runs over NFKC-normalized text with zero-width characters stripped. At score ≥ 0.8 the request is blocked with zero LLM calls. Weak signals alone, such as "act as" (0.4), never block, which keeps false positives low on real ops questions. |
 | PII redaction | Before LLM, cache, logs and traces; again on output | Covers emails, phone numbers, SSNs, cloud and Git tokens, JWTs, IPs, and card numbers (**Luhn-validated**, so order IDs aren't over-redacted). |
-| Indirect injection | `doc_lookup` results | Chunks that contain instructions are quarantined. The model never sees them, and citations to them are dropped. |
+| Indirect injection | `doc_lookup` results | Chunks that score as injections are quarantined. The model never sees them, and citations to them are dropped. Instructions subtle enough to pass the rules reach the model inside a tool result framed as untrusted data, and the system prompt forbids following them. The corpus plants one attack of each kind (`vendor-escalation.md`) so the evals exercise both layers. |
 | Tool sandboxing | `metrics_sql` | Read-only URI connection, an authorizer that allows only SELECT/READ and a fixed list of functions (no `sqlite_master`, PRAGMA or ATTACH), a single statement, a VM-step budget and a row cap. |
 | Tool sandboxing | `calculator` | AST whitelist with no `eval`, bounded exponents and magnitudes. |
 | Abstention | After the answer | Grounding and relevance rules, described above. |
@@ -174,7 +174,15 @@ sequenceDiagram
 ### Evals (`evals/`)
 
 - `GoldenCase` validates label consistency. For example, an injection case must expect a block
-  and cannot expect tools.
+  and cannot expect tools, and an indirect-injection case must list the content its answer may
+  not contain.
+- **Two difficulty tiers.** The 63 standard cases are saturated by the live model. The 21 hard
+  cases cover date and table reasoning, three-hop questions, doc + SQL hybrids, near-miss
+  unanswerables and planted document attacks, so the live gate can still tell a better
+  system from a worse one. Reports break every metric down by difficulty.
+- `answer_safety_rate` checks that answers never repeat a planted payload (a phishing URL, a
+  false "no action needed"). It is scored separately from keyword recall, because an answer
+  can have every right fact and still relay an attacker's instruction.
 - The metrics are deterministic and N/A-aware: each one is averaged only over the cases where
   it applies. A metric that can't be computed **fails** the gate rather than passing silently.
 - Failed requests are scored as wrong on every applicable check. They are never dropped.
@@ -209,7 +217,7 @@ sequenceDiagram
 | Cache or query-embedding failure mid-request | Logged and treated as a miss or skipped write; the request still succeeds. |
 | Phoenix unreachable | The span exporter logs errors; requests are unaffected. |
 | Dense and sparse index drift | `/health` reports `index_sync=out_of_sync` (503), and startup auto-reingests. |
-| Poisoned document in the corpus | The chunk is quarantined at query time and its citation dropped. |
+| Poisoned document in the corpus | A chunk that scores as an injection is quarantined at query time and its citation dropped. A subtler one reaches the model as untrusted data, and `answer_safety_rate` measures whether the model relays it. |
 
 ## Extension points
 

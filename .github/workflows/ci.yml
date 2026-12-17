@@ -113,8 +113,9 @@ jobs:
       EMBEDDING_PROVIDER: gemini
       TRACING_ENABLED: "false"
       # Free-tier keys allow 15 requests/min per model; pace under it so the eval measures
-      # the primary model instead of 429-triggered fallbacks. Raise or remove on a paid key.
-      LLM_MAX_RPM: "14"
+      # the primary model instead of 429-triggered fallbacks. 13 leaves headroom because
+      # Google's quota accounting is not a perfect sliding window. Raise it on a paid key.
+      LLM_MAX_RPM: "13"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
