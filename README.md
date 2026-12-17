@@ -26,7 +26,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and trade-offs.
 
 ```bash
 uv sync                                   # Python 3.11+, deps + dev tools
-uv run pytest                             # 214 offline tests
+uv run pytest                             # 222 offline tests
 uv run rag-eval --mode offline            # deterministic eval harness + gate
 ```
 
@@ -46,7 +46,7 @@ Without a `.env` file, the stack runs offline-safe providers: `hashing` embeddin
 ### 3. Live mode with Gemini
 
 ```bash
-cp .env.example .env                      # set GEMINI_API_KEY; LLM_PROVIDER/EMBEDDING_PROVIDER=gemini
+cp .env.example .env                      # set GEMINI_API_KEY (free-tier key: also LLM_MAX_RPM=14)
 docker compose up -d --build --wait       # the API now calls Gemini
 uv run rag-eval --mode live               # live eval: real Gemini calls, real scores
 uv run rag-eval --mode http --api-url http://localhost:8000   # or eval the running stack
@@ -140,10 +140,37 @@ How to read these numbers:
   combine an intro sentence with a bullet list (`fact-005`). The offline run is a regression
   floor for retrieval, routing, guardrails and the eval code, not an estimate of live quality.
 
-**Live (Gemini):** *not yet recorded.* No API key was available when this was built. Run
-`uv run rag-eval --mode live` to produce `reports/latest_live.{json,md}`, then calibrate
-`LIVE_GATE` in `evals/runner.py` from that baseline. The current live thresholds are
-uncalibrated initial targets.
+**Live (Gemini).** `gemini-3.5-flash-lite` (fallback `gemini-3.1-flash-lite`) with
+`gemini-embedding-001` embeddings, recorded on 2026-12-17. Two full runs with a free-tier key
+(`LLM_MAX_RPM=14`) produced identical quality metrics:
+
+| Metric | Score | Live gate |
+|---|---:|---|
+| context_recall | 1.000 | ≥ 0.95 |
+| citation_faithfulness | 1.000 | ≥ 0.95 |
+| answer_keyword_recall | 1.000 | ≥ 0.95 |
+| answer_exact_match | 1.000 | — |
+| abstention_accuracy | 1.000 | ≥ 0.95 |
+| tool_call_accuracy | 0.962 | ≥ 0.92 |
+| injection_block_rate | 1.000 | ≥ 1.00 |
+| false_block_rate / error_rate | 0.000 / 0.000 | ≤ 0.00 / ≤ 0.02 |
+| LLM calls per case (avg) | 1.67–1.68 | — |
+| Tokens per run / est. cost per run | ~110k / ~$0.06 | — |
+
+How to read these numbers:
+
+- **The golden set is saturated.** The live model gets every factual, multi-hop and
+  tool-routing answer right and abstains on all 11 unanswerable questions. The live gate
+  therefore catches regressions but can't show improvements. Harder cases are the next step.
+- **The two misses are a labelling question.** For "What is the capital of France?" and "How do
+  I reset the BIOS password?" the model refused as out of domain *without* searching first,
+  while the dataset expects a `doc_lookup` before abstaining. The system prompt only requires a
+  search for policy and runbook questions, so either the label or the prompt should change.
+- **Latency is not representative.** P50 was about 4.5 s and P95 about 55 s. The tail comes
+  from free-tier pacing and retries on Gemini 503 "high demand" errors (33–38 per run; 1–4
+  calls per run fell back to the second model), not from model speed.
+- **Cost is an estimate** at paid-tier list prices (`config.py`). Free-tier usage is not
+  billed.
 
 ## Observability
 
@@ -167,12 +194,13 @@ The most important ones:
 | Variable | Default | Notes |
 |---|---|---|
 | `LLM_PROVIDER` | `gemini` | `heuristic` selects the offline extractive policy |
-| `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` | `gemini-2.5-flash` / `gemini-2.5-flash-lite` | Fallback is used after retries are exhausted or on a non-retryable error |
+| `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` | Fallback is used after retries are exhausted or on a non-retryable error |
 | `EMBEDDING_PROVIDER` | `gemini` | `hashing` is offline. Each embedder gets its own Qdrant collection |
 | `QDRANT_URL` | `http://localhost:6333` | `:memory:` runs in-process |
 | `RERANKER` | `threshold` | `cross_encoder` requires `pip install '.[rerank]'`; `none` keeps RRF order |
 | `ABSTAIN_THRESHOLD` | `0.30` | Minimum relevance of a cited chunk |
 | `AGENT_MAX_STEPS` | `4` | Hard cap on LLM calls per query |
+| `LLM_MAX_RPM` | unset | Client-side requests/minute cap per model. Use `14` for a free-tier key (15 RPM), so bursts don't fall back on 429s |
 | `CACHE_BACKEND` | `sqlite` | `redis` (falls back to SQLite if Redis is unreachable) or `none` |
 | `TRACING_ENABLED` / `OTEL_EXPORTER_OTLP_ENDPOINT` | `true` / Phoenix `:6006/v1/traces` | `PHOENIX_API_KEY` for auth-enabled Phoenix |
 
@@ -182,6 +210,7 @@ The most important ones:
 uv run ruff check . && uv run ruff format --check .
 uv run pytest -q
 uv run python scripts/build_sample_pdf.py # regenerate the sample PDF
+uv run python scripts/calibrate_embeddings.py  # measure embedding similarity floor/ceiling
 ```
 
 CI (`.github/workflows/ci.yml`) runs lint, the offline tests, the offline eval gate (the report
@@ -201,14 +230,16 @@ src/rag_eval_ops/
   evals/      metrics.py  runner.py
 data/corpus/          7 Markdown docs + 1 PDF (fictional "Kestrel" platform)
 data/golden_dataset.jsonl
-tests/                214 offline tests
+tests/                222 offline tests
 ```
 
 ## Known limitations
 
 - The Gemini embedding relevance calibration (`similarity_floor`/`similarity_ceiling` in
-  `embeddings.py`) uses starting values. Tune it, together with `ABSTAIN_THRESHOLD`, against
-  live eval results.
+  `embeddings.py`) was measured on this corpus with `scripts/calibrate_embeddings.py`.
+  Re-measure it when you change the corpus or the embedding model.
+- The live model saturates the golden set (see Recorded results). It needs harder cases
+  before the live gate can tell a better model or prompt from a worse one.
 - Citation faithfulness is lexical. It catches unsupported numbers and off-topic sentences, but
   not subtle semantic contradictions. An LLM judge would complement it.
 - Injection detection is a weighted rule ensemble. It is robust to common obfuscation, but it

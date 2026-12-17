@@ -12,9 +12,11 @@ import hashlib
 import itertools
 import logging
 import math
+import re
 import time
 from collections import Counter
-from typing import Protocol, runtime_checkable
+from collections.abc import Callable
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -89,20 +91,54 @@ class HashingEmbedder:
         return self._embed(text)
 
 
+_RETRY_DELAY = re.compile(r"^(\d+(?:\.\d+)?)s$")
+
+
+def retry_after_s(exc: Any) -> float | None:
+    """Server-suggested wait from a google.rpc.RetryInfo error detail (e.g. "17s"), if any.
+
+    Quota 429s carry one; honouring it beats blind exponential backoff, which gives up long
+    before a per-minute quota window resets.
+    """
+    details = getattr(exc, "details", None)
+    if not isinstance(details, dict):
+        return None
+    error = details.get("error")
+    for item in (error.get("details") if isinstance(error, dict) else None) or []:
+        if isinstance(item, dict) and str(item.get("@type", "")).endswith("RetryInfo"):
+            match = _RETRY_DELAY.match(str(item.get("retryDelay", "")))
+            if match:
+                return float(match.group(1))
+    return None
+
+
 class GeminiEmbedder:
-    # Starting calibration for gemini-embedding-001; tune against live eval results.
-    similarity_floor = 0.45
+    # Measured for gemini-embedding-001 @ 768 dims on data/corpus (2026-12-17) with
+    # scripts/calibrate_embeddings.py: a typical unrelated chunk scores ~0.58 (p90 0.62), the
+    # best chunk from the right document ~0.77 (p75 0.79). Re-measure for a different corpus.
+    similarity_floor = 0.60
     similarity_ceiling = 0.80
     _BATCH = 100
     _RETRYABLE = {408, 429, 500, 502, 503, 504}
 
-    def __init__(self, api_key: str, model: str, dim: int, max_retries: int = 3) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        dim: int,
+        max_retries: int = 3,
+        *,
+        max_wait_s: float = 65.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         from google import genai
 
         self._client = genai.Client(api_key=api_key)
         self.model = model
         self.dim = dim
         self.max_retries = max_retries
+        self.max_wait_s = max_wait_s
+        self._sleep = sleep
         self.name = f"gemini-{model}-{dim}"
 
     def _call(self, texts: list[str], task_type: str) -> list[list[float]]:
@@ -122,9 +158,12 @@ class GeminiEmbedder:
             except errors.APIError as exc:
                 if exc.code not in self._RETRYABLE or attempt == self.max_retries:
                     raise
-                delay = 0.5 * 2**attempt
+                # Free-tier quotas count each text as a request (100/min), so a corpus-sized
+                # batch can exhaust the window: wait as long as the server asks.
+                hinted = retry_after_s(exc) or 0.0
+                delay = min(self.max_wait_s, max(0.5 * 2**attempt, hinted))
                 log.warning("embed_content failed (%s); retrying in %.1fs", exc.code, delay)
-                time.sleep(delay)
+                self._sleep(delay)
         raise RuntimeError("unreachable")
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:

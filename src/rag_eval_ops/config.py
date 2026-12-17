@@ -9,8 +9,12 @@ from typing import Literal
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# USD per 1M tokens. Estimates only — check current provider pricing before relying on them.
+# USD per 1M tokens, paid tier (output includes thinking tokens). Estimates only: taken from
+# https://ai.google.dev/gemini-api/docs/pricing on 2026-12-17; re-check before relying on them.
 DEFAULT_MODEL_PRICING: dict[str, dict[str, float]] = {
+    "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
+    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
+    # Legacy: no longer available to new API keys.
     "gemini-2.5-flash": {"input": 0.30, "output": 2.50},
     "gemini-2.5-flash-lite": {"input": 0.10, "output": 0.40},
     "gemini-2.5-pro": {"input": 1.25, "output": 10.00},
@@ -37,13 +41,16 @@ class Settings(BaseSettings):
     # (used for CI eval baselines and running the stack without an API key).
     llm_provider: Literal["gemini", "heuristic"] = "gemini"
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_fallback_model: str | None = "gemini-2.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_model: str | None = "gemini-3.1-flash-lite"
     llm_temperature: float = 0.0
     llm_max_output_tokens: int = 1024
     llm_timeout_s: float = 30.0
     llm_max_retries: int = 2
     llm_retry_base_delay_s: float = 0.5
+    # Client-side cap on requests per minute, per model. None = unlimited. Set it just under
+    # your quota (e.g. 14 for a free-tier key's 15 RPM) so bursts don't fall back on 429s.
+    llm_max_rpm: int | None = Field(default=None, ge=1)
     # None = model default. 0 disables thinking on Flash models (cheaper/faster routing).
     gemini_thinking_budget: int | None = None
 

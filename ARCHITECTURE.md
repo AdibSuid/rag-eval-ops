@@ -179,7 +179,8 @@ sequenceDiagram
   it applies. A metric that can't be computed **fails** the gate rather than passing silently.
 - Failed requests are scored as wrong on every applicable check. They are never dropped.
 - **Two gates.** The offline gate is a regression floor just under the recorded deterministic
-  baseline. The live gate holds uncalibrated initial targets until a live baseline is recorded.
+  baseline. The live gate is calibrated from two recorded Gemini runs, with a margin of about
+  two case-level misses for run-to-run variance.
 - **Three targets.** Offline mode (in-process) and HTTP mode against the same configuration
   produce identical scores, and a test asserts this. That makes the HTTP path a trustworthy
   way to evaluate real deployments.

@@ -18,8 +18,10 @@ from rag_eval_ops.agent.llm import (
     LLMError,
     LLMMessage,
     LLMRequest,
+    RateLimiter,
     ResilientLLM,
     ScriptedLLM,
+    build_llm,
     estimate_cost_usd,
 )
 from rag_eval_ops.agent.router import FINAL_STEP_NUDGE, AgentRouter
@@ -32,6 +34,7 @@ from rag_eval_ops.agent.tools import (
 )
 from rag_eval_ops.container import Container
 from rag_eval_ops.schemas import AgentDecision, Chunk, RetrievedChunk
+from tests.conftest import make_settings
 
 
 def call(tool: str, tool_input: str) -> AgentDecision:
@@ -444,6 +447,71 @@ async def test_gemini_provider_maps_request_and_usage() -> None:
     assert "TOOL RESULT (doc_lookup)" in models.kwargs["contents"][2].parts[0].text
 
 
+async def test_rate_limiter_paces_calls_within_a_sliding_window() -> None:
+    now = [0.0]
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(2, period_s=60.0, clock=lambda: now[0], sleep=fake_sleep)
+    assert await limiter.acquire() == 0.0
+    now[0] = 10.0
+    assert await limiter.acquire() == 0.0
+    # Third call in the window waits until the first call (t=0) ages out at t=60.
+    now[0] = 20.0
+    assert await limiter.acquire() == pytest.approx(40.0)
+    assert now[0] == pytest.approx(60.0)
+    # Next slot frees when the t=10 call ages out at t=70.
+    assert await limiter.acquire() == pytest.approx(10.0)
+    assert sleeps == [pytest.approx(40.0), pytest.approx(10.0)]
+
+
+def test_rate_limiter_rejects_nonpositive_budget() -> None:
+    with pytest.raises(ValueError, match="max_calls"):
+        RateLimiter(0)
+
+
+async def test_gemini_provider_waits_on_its_rate_limiter() -> None:
+    response = SimpleNamespace(
+        text='{"action": "final_answer", "answer": "x"}',
+        candidates=[],
+        model_version=None,
+        usage_metadata=None,
+    )
+    client, models = fake_client(response)
+
+    class CountingLimiter(RateLimiter):
+        def __init__(self) -> None:
+            super().__init__(1)
+            self.calls = 0
+
+        async def acquire(self) -> float:
+            self.calls += 1
+            return 0.0
+
+    limiter = CountingLimiter()
+    provider = GeminiProvider(client, "gemini-3.5-flash-lite", rate_limiter=limiter)
+    await provider.generate(REQ)
+    assert limiter.calls == 1
+    assert models.kwargs["model"] == "gemini-3.5-flash-lite"
+
+
+def test_build_llm_gives_each_model_its_own_limiter(tmp_path: Path) -> None:
+    settings = make_settings(
+        tmp_path,
+        llm_provider="gemini",
+        gemini_api_key="test-key-not-real",
+        llm_max_rpm=14,
+    )
+    llm = build_llm(settings)
+    assert isinstance(llm, ResilientLLM)
+    limiters = [p.rate_limiter for p in llm.providers]
+    assert [lim.max_calls for lim in limiters] == [14, 14]
+    assert limiters[0] is not limiters[1]
+
+
 @pytest.mark.parametrize(
     ("exc", "retryable"),
     [
@@ -470,6 +538,17 @@ def test_cost_estimation() -> None:
     pricing = {"gemini-2.5-flash": {"input": 0.30, "output": 2.50}}
     assert estimate_cost_usd("gemini-2.5-flash", 1_000_000, 0, pricing) == pytest.approx(0.30)
     assert estimate_cost_usd("gemini-2.5-flash-001", 0, 1_000_000, pricing) == pytest.approx(2.50)
+
+
+def test_cost_prefix_match_prefers_the_most_specific_family() -> None:
+    pricing = {
+        "gemini-3.5-flash": {"input": 1.00, "output": 1.00},
+        "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
+    }
+    # A versioned "-lite" name must not be billed at the larger sibling's price.
+    assert estimate_cost_usd("gemini-3.5-flash-lite-001", 1_000_000, 0, pricing) == pytest.approx(
+        0.30
+    )
     assert estimate_cost_usd("unknown-model", 10_000, 10_000, pricing) == 0.0
 
 

@@ -112,6 +112,9 @@ jobs:
       LLM_PROVIDER: gemini
       EMBEDDING_PROVIDER: gemini
       TRACING_ENABLED: "false"
+      # Free-tier keys allow 15 requests/min per model; pace under it so the eval measures
+      # the primary model instead of 429-triggered fallbacks. Raise or remove on a paid key.
+      LLM_MAX_RPM: "14"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

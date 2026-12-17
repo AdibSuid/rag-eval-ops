@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from google.genai import errors as genai_errors
 
 from rag_eval_ops.container import Container
-from rag_eval_ops.embeddings import HashingEmbedder, cosine
+from rag_eval_ops.embeddings import GeminiEmbedder, HashingEmbedder, cosine, retry_after_s
 from rag_eval_ops.ingestion.indexer import BM25Index
 from rag_eval_ops.retrieval.hybrid import reciprocal_rank_fusion
 from rag_eval_ops.retrieval.reranker import (
@@ -203,3 +206,66 @@ def test_passthrough_reranker_keeps_rrf_order(mini_container: Container) -> None
 def test_corpus_top_hit(corpus_container: Container, question: str, expected_doc: str) -> None:
     hits = corpus_container.search(question)
     assert hits[0].chunk.doc_id == expected_doc
+
+
+# ----------------------------------------------------------------------------- Gemini embedder
+
+
+def quota_error(retry_delay: str | None) -> genai_errors.ClientError:
+    details: list[dict[str, Any]] = [{"@type": "type.googleapis.com/google.rpc.Help"}]
+    if retry_delay is not None:
+        details.append(
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay}
+        )
+    body = {
+        "error": {
+            "code": 429,
+            "message": "quota",
+            "status": "RESOURCE_EXHAUSTED",
+            "details": details,
+        }
+    }
+    return genai_errors.ClientError(429, body)
+
+
+def test_retry_after_parses_retry_info() -> None:
+    assert retry_after_s(quota_error("17s")) == 17.0
+    assert retry_after_s(quota_error("0.25s")) == 0.25
+    assert retry_after_s(quota_error(None)) is None
+    assert retry_after_s(ValueError("no details")) is None
+
+
+class FakeEmbedModels:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.outcomes = outcomes
+        self.calls = 0
+
+    def embed_content(self, **kwargs: Any) -> Any:
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def test_gemini_embedder_waits_as_long_as_the_quota_error_asks() -> None:
+    sleeps: list[float] = []
+    emb = GeminiEmbedder("test-key-not-real", "gemini-embedding-001", 3, sleep=sleeps.append)
+    ok = SimpleNamespace(embeddings=[SimpleNamespace(values=[3.0, 0.0, 4.0])])
+    models = FakeEmbedModels([quota_error("17s"), quota_error(None), quota_error("900s"), ok])
+    emb._client = SimpleNamespace(models=models)
+
+    [vec] = emb.embed_documents(["chunk"])
+
+    assert vec == pytest.approx([0.6, 0.0, 0.8])  # L2-normalized
+    # Hinted wait, plain exponential backoff without a hint, then hint capped at max_wait_s.
+    assert sleeps == [17.0, 1.0, 65.0]
+    assert models.calls == 4
+
+
+def test_gemini_embedder_does_not_retry_client_errors() -> None:
+    emb = GeminiEmbedder("test-key-not-real", "gemini-embedding-001", 3, sleep=lambda _: None)
+    bad = genai_errors.ClientError(400, {"error": {"code": 400, "message": "bad"}})
+    emb._client = SimpleNamespace(models=FakeEmbedModels([bad]))
+    with pytest.raises(genai_errors.ClientError):
+        emb.embed_query("q")

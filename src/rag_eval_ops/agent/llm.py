@@ -4,6 +4,7 @@
 * `GeminiProvider` — Google Gemini via the `google-genai` SDK with JSON structured output.
 * `ResilientLLM` — retry with exponential backoff + jitter on transient errors, then fall back
   to the next provider (e.g. a cheaper/more available model).
+* `RateLimiter` — optional client-side requests-per-minute pacing per model (free-tier keys).
 * `ScriptedLLM` — deterministic test double that replays queued responses and records requests.
 * `HeuristicLLM` — deterministic, offline *extractive* policy speaking the same JSON protocol.
   It is a transparent baseline for CI evals and keyless local runs, not a substitute for the
@@ -18,6 +19,7 @@ import logging
 import random
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -85,8 +87,10 @@ def estimate_cost_usd(
     """USD estimate from per-1M-token prices; unknown models cost 0 (and are logged)."""
     price = pricing.get(model)
     if price is None:
-        # Allow versioned names ("gemini-2.5-flash-001") to match their family price.
-        price = next((p for name, p in pricing.items() if model.startswith(name)), None)
+        # Versioned names ("gemini-3.5-flash-lite-001") match their family price. The longest
+        # prefix wins, so a "-lite" model never picks up its larger sibling's price.
+        family = max((name for name in pricing if model.startswith(name)), key=len, default=None)
+        price = pricing[family] if family else None
     if price is None:
         log.debug("No pricing configured for model %s", model)
         return 0.0
@@ -95,6 +99,51 @@ def estimate_cost_usd(
         + output_tokens / 1e6 * price.get("output", 0.0),
         8,
     )
+
+
+# ============================================================================ rate limiting
+
+
+class RateLimiter:
+    """Sliding-window pacing: at most `max_calls` acquisitions per `period_s`.
+
+    Free-tier Gemini keys allow about 15 requests per minute per model. Without client-side
+    pacing a burst (a concurrent eval run, a traffic spike) trips 429s and `ResilientLLM`
+    quietly serves the fallback model, so the primary model's quality is never measured.
+    Waiters queue FIFO behind a lock; the limiter is per process, not distributed.
+    """
+
+    def __init__(
+        self,
+        max_calls: int,
+        period_s: float = 60.0,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        if max_calls < 1:
+            raise ValueError("max_calls must be >= 1")
+        self.max_calls = max_calls
+        self.period_s = period_s
+        self._clock = clock
+        self._sleep = sleep
+        self._calls: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> float:
+        """Wait for a free slot and claim it. Returns the seconds spent waiting."""
+        waited = 0.0
+        async with self._lock:
+            while True:
+                now = self._clock()
+                while self._calls and now - self._calls[0] >= self.period_s:
+                    self._calls.popleft()
+                if len(self._calls) < self.max_calls:
+                    self._calls.append(now)
+                    return waited
+                delay = self.period_s - (now - self._calls[0])
+                waited += delay
+                await self._sleep(delay)
 
 
 # ============================================================================ Gemini
@@ -107,10 +156,12 @@ class GeminiProvider:
         model: str,
         *,
         thinking_budget: int | None = None,
+        rate_limiter: RateLimiter | None = None,
     ) -> None:
         self._client = client
         self.model = model
         self.thinking_budget = thinking_budget
+        self.rate_limiter = rate_limiter
 
     @staticmethod
     def _contents(messages: Sequence[LLMMessage]) -> list[Any]:
@@ -143,7 +194,11 @@ class GeminiProvider:
                 thinking_budget=self.thinking_budget
             )
 
-        t0 = time.perf_counter()
+        if self.rate_limiter is not None:
+            waited = await self.rate_limiter.acquire()
+            if waited:
+                log.info("Paced %s for %.1fs (LLM_MAX_RPM)", self.model, waited)
+        t0 = time.perf_counter()  # API latency only, excluding any pacing wait
         try:
             resp = await self._client.aio.models.generate_content(
                 model=self.model,
@@ -471,19 +526,17 @@ def build_llm(settings: Settings) -> LLMProvider:
         api_key=settings.require_gemini_key(),
         http_options=types.HttpOptions(timeout=int(settings.llm_timeout_s * 1000)),
     )
-    providers: list[LLMProvider] = [
-        GeminiProvider(
-            client, settings.gemini_model, thinking_budget=settings.gemini_thinking_budget
+
+    def provider(model: str) -> GeminiProvider:
+        # Quotas are per model, so each model gets its own limiter.
+        limiter = RateLimiter(settings.llm_max_rpm) if settings.llm_max_rpm else None
+        return GeminiProvider(
+            client, model, thinking_budget=settings.gemini_thinking_budget, rate_limiter=limiter
         )
-    ]
+
+    providers: list[LLMProvider] = [provider(settings.gemini_model)]
     if settings.gemini_fallback_model and settings.gemini_fallback_model != settings.gemini_model:
-        providers.append(
-            GeminiProvider(
-                client,
-                settings.gemini_fallback_model,
-                thinking_budget=settings.gemini_thinking_budget,
-            )
-        )
+        providers.append(provider(settings.gemini_fallback_model))
     return ResilientLLM(
         providers,
         max_retries=settings.llm_max_retries,
